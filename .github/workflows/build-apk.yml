@@ -20,19 +20,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           ZIP_FILE="shadd_altayaf_apk_project.zip"
-          if [[ ! -f "$ZIP_FILE" ]]; then
-            echo "::error::Project ZIP not found: $ZIP_FILE"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "::error::Project ZIP file not found: $ZIP_FILE"
             exit 1
           fi
+
           mkdir -p /tmp/project
           unzip -o "$ZIP_FILE" -d /tmp/project
-          cp -a /tmp/project/. "$GITHUB_WORKSPACE/"
-          test -f buildozer.spec
-          test -f main.py
-          echo "Project extracted successfully."
 
-      - name: Set up Java
+          rsync -av \
+            --exclude='.git' \
+            --exclude='.github' \
+            /tmp/project/ ./
+
+          if [ ! -f buildozer.spec ]; then
+            echo "::error::buildozer.spec not found"
+            exit 1
+          fi
+
+          echo "Project extracted successfully"
+
+      - name: Set up Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -43,26 +54,45 @@ jobs:
         with:
           python-version: '3.10'
 
+      - name: Verify Java
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME"
+          java -version
+          javac -version
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
+
           sudo apt-get install -y --no-install-recommends \
-            build-essential git zip unzip autoconf libtool pkg-config cmake \
-            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 \
+            build-essential \
+            git zip unzip rsync \
+            autoconf libtool pkg-config cmake \
+            zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo5 \
             libffi-dev libssl-dev
 
       - name: Install Buildozer and Cython
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "buildozer==1.5.0" "cython==0.29.36"
 
-      - name: Configure Android settings
+          python -m pip install \
+            "buildozer==1.5.0" \
+            "cython==0.29.36"
+
+      - name: Configure Android
         run: |
           python - <<'PY'
-          from pathlib import Path
+          import pathlib
           import re
-          path = Path("buildozer.spec")
-          text = path.read_text(encoding="utf-8")
+
+          p = pathlib.Path("buildozer.spec")
+
+          if not p.exists():
+              raise SystemExit("buildozer.spec not found")
+
+          text = p.read_text(encoding="utf-8")
+
           settings = {
               "android.api": "33",
               "android.minapi": "21",
@@ -70,21 +100,39 @@ jobs:
               "android.build_tools_version": "33.0.2",
               "android.accept_sdk_license": "True",
           }
+
           for key, value in settings.items():
               pattern = rf"^\s*#?\s*{re.escape(key)}\s*=.*$"
+
               if re.search(pattern, text, flags=re.M):
-                  text = re.sub(pattern, f"{key} = {value}", text, flags=re.M)
+                  text = re.sub(
+                      pattern,
+                      f"{key} = {value}",
+                      text,
+                      flags=re.M
+                  )
               else:
                   text += f"\n{key} = {value}\n"
-          path.write_text(text, encoding="utf-8")
-          print("Android settings configured.")
+
+          p.write_text(text, encoding="utf-8")
+
+          print("Android configuration updated")
           PY
 
       - name: Build APK with Buildozer
         env:
           ANDROID_ACCEPT_SDK_LICENSE: "1"
         run: |
-          set -o pipefail
+          set -euo pipefail
+
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+
+          echo "Using Java:"
+          java -version
+
+          echo "Building APK..."
+
           buildozer -v android debug 2>&1 | tee buildozer-build.log
 
       - name: Upload APK Artifact
